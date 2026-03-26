@@ -91,6 +91,7 @@ bool		hot_standby_feedback;
 /* libpqwalreceiver connection */
 static WalReceiverConn *wrconn = NULL;
 WalReceiverFunctionsType *WalReceiverFunctions = NULL;
+walrcv_progress_report_hook_type walrcv_progress_report_hook = NULL;
 
 /*
  * These variables are used similarly to openLogFile/SegNo,
@@ -120,7 +121,8 @@ typedef enum WalRcvWakeupReason
 	WALRCV_WAKEUP_PING,
 	WALRCV_WAKEUP_REPLY,
 	WALRCV_WAKEUP_HSFEEDBACK,
-#define NUM_WALRCV_WAKEUPS (WALRCV_WAKEUP_HSFEEDBACK + 1)
+	WALRCV_WAKEUP_EXT_PROGRESS,
+#define NUM_WALRCV_WAKEUPS (WALRCV_WAKEUP_EXT_PROGRESS + 1)
 } WalRcvWakeupReason;
 
 /*
@@ -144,6 +146,7 @@ static void XLogWalRcvSendReply(bool force, bool requestReply);
 static void XLogWalRcvSendHSFeedback(bool immed);
 static void ProcessWalSndrMessage(XLogRecPtr walEnd, TimestampTz sendTime);
 static void WalRcvComputeNextWakeup(WalRcvWakeupReason reason, TimestampTz now);
+static void WalRcvCallProgressHook(bool force_tick);
 
 /*
  * Process any interrupts the walreceiver process may have received.
@@ -436,6 +439,7 @@ WalReceiverMain(char *startup_data, size_t startup_data_len)
 			/* Send initial reply/feedback messages. */
 			XLogWalRcvSendReply(true, false);
 			XLogWalRcvSendHSFeedback(true);
+			WalRcvCallProgressHook(true);
 
 			/* Loop until end-of-streaming or error */
 			for (;;)
@@ -518,6 +522,7 @@ WalReceiverMain(char *startup_data, size_t startup_data_len)
 					 * them.
 					 */
 					XLogWalRcvFlush(false, startpointTLI);
+					WalRcvCallProgressHook(false);
 				}
 
 				/* Check if we need to exit the streaming loop. */
@@ -611,6 +616,11 @@ WalReceiverMain(char *startup_data, size_t startup_data_len)
 
 					XLogWalRcvSendReply(requestReply, requestReply);
 					XLogWalRcvSendHSFeedback(false);
+					if (now >= wakeup[WALRCV_WAKEUP_EXT_PROGRESS])
+					{
+						WalRcvCallProgressHook(true);
+						WalRcvComputeNextWakeup(WALRCV_WAKEUP_EXT_PROGRESS, now);
+					}
 				}
 			}
 
@@ -1160,6 +1170,19 @@ XLogWalRcvSendReply(bool force, bool requestReply)
 		 requestReply ? " (reply requested)" : "");
 
 	walrcv_send(wrconn, reply_message.data, reply_message.len);
+	WalRcvCallProgressHook(force);
+}
+
+static void
+WalRcvCallProgressHook(bool force_tick)
+{
+	XLogRecPtr	applyPtr;
+
+	if (walrcv_progress_report_hook == NULL)
+		return;
+
+	applyPtr = GetXLogReplayRecPtr(NULL);
+	walrcv_progress_report_hook(applyPtr, force_tick);
 }
 
 /*
@@ -1348,6 +1371,12 @@ WalRcvComputeNextWakeup(WalRcvWakeupReason reason, TimestampTz now)
 				wakeup[reason] = TIMESTAMP_INFINITY;
 			else
 				wakeup[reason] = TimestampTzPlusSeconds(now, wal_receiver_status_interval);
+			break;
+		case WALRCV_WAKEUP_EXT_PROGRESS:
+			if (walrcv_progress_report_hook == NULL)
+				wakeup[reason] = TIMESTAMP_INFINITY;
+			else
+				wakeup[reason] = TimestampTzPlusMilliseconds(now, 10);
 			break;
 			/* there's intentionally no default: here */
 	}

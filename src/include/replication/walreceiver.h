@@ -429,6 +429,13 @@ typedef struct WalReceiverFunctionsType
 
 extern PGDLLIMPORT WalReceiverFunctionsType *WalReceiverFunctions;
 
+/*
+ * Optional extension hook called from walreceiver main loop to report replay
+ * progress and allow extension-side progress streaming.
+ */
+typedef void (*walrcv_progress_report_hook_type) (XLogRecPtr applied_lsn, bool force_tick);
+extern PGDLLIMPORT walrcv_progress_report_hook_type walrcv_progress_report_hook;
+
 #define walrcv_connect(conninfo, replication, logical, must_use_password, appname, err) \
 	WalReceiverFunctions->walrcv_connect(conninfo, replication, logical, must_use_password, appname, err)
 #define walrcv_check_conninfo(conninfo, must_use_password) \
